@@ -5,20 +5,20 @@ type CommandResponse {
   message: String
 }
 
-type ReporterVehicleStats {
-  "VehicleStats ID"
-  id: ID!
-  "name"
-  name: String!
-  "organization id"
-  organizationId: String!
-  "VehicleStats description"
-  description: String
-  "VehicleStats active flag"
-  active: Boolean!  
-  "object metadata"
-  metadata: ReporterVehicleStatsMetadata
-}
+# type ReporterVehicleStats {
+#   "VehicleStats ID"
+#   id: ID!
+#   "name"
+#   name: String!
+#   "organization id"
+#   organizationId: String!
+#   "VehicleStats description"
+#   description: String
+#   "VehicleStats active flag"
+#   active: Boolean!  
+#   "object metadata"
+#   metadata: ReporterVehicleStatsMetadata
+# }
 
 type ReporterVehicleStatsMetadata {
     createdBy: String
@@ -29,7 +29,7 @@ type ReporterVehicleStatsMetadata {
 
 type ReporterVehicleStatsListing {
   "Listing"
-  listing: [ReporterVehicleStats]
+  listing: [GetFleetStatistics]
   "query total result count"
   queryTotalResultCount: Int,  
 }
@@ -69,19 +69,59 @@ input ReporterVehicleStatsInput {
   active: Boolean
 }
 
+type VehiclesByType {
+  SUV: Int
+  PickUp: Int
+  Sedan: Int
+}
+
+type VehiclesByDecade {
+  d1980s: Int
+  d1990s: Int
+  d2000s: Int
+  d2010s: Int
+  d2020s: Int
+}
+
+type VehiclesBySpeedClass {
+  Lento: Int
+  Normal: Int
+  Rapido: Int
+}
+
+type HpStats {
+  min: Int
+  max: Int
+  sum: Int
+  count: Int
+  avg: Float
+}
+
+type GetFleetStatistics {   
+    id:String
+    totalVehicles: Int
+    vehiclesByType: VehiclesByType
+    vehiclesByDecade: VehiclesByDecade
+    vehiclesBySpeedClass: VehiclesBySpeedClass
+    hpStats: HpStats
+    lastUpdated: String  
+}
+
 
 type Query {
   "Get VehicleStatss filtered "
   ReporterVehicleStatsListing(filterInput: ReporterVehicleStatsFilterInput, paginationInput: ReporterVehicleStatsPaginationInput, sortInput: ReporterVehicleStatsSortInput): ReporterVehicleStatsListing
   "Get VehicleStats by its id"
-  ReporterVehicleStats(id: ID!, organizationId: String!): ReporterVehicleStats
+  ReporterVehicleStats(id: ID!, organizationId: String!): GetFleetStatistics
+  "Get VehicleStats by its id"
+  GetFleetStatistics(id:String!): GetFleetStatistics
 }
 
 type Mutation {
   "Create a new VehicleStats"
-  ReporterCreateVehicleStats(input: ReporterVehicleStatsInput!): ReporterVehicleStats
+  ReporterCreateVehicleStats(input: ReporterVehicleStatsInput!): GetFleetStatistics
   "Update an VehicleStats"
-  ReporterUpdateVehicleStats(id: ID!, input: ReporterVehicleStatsInput!, merge: Boolean!): ReporterVehicleStats  
+  ReporterUpdateVehicleStats(id: ID!, input: ReporterVehicleStatsInput!, merge: Boolean!): GetFleetStatistics  
   "Deletes an VehicleStats"
   ReporterDeleteVehicleStatss(ids: [ID]!): CommandResponse  
 }
@@ -89,5 +129,5 @@ type Mutation {
 
 type Subscription {
   "This events is triggered when a vehicleStats updated or deleted"
-  ReporterVehicleStatsModified(id: ID!): ReporterVehicleStats
+  ReporterVehicleStatsModified(id: ID!): GetFleetStatistics
 }

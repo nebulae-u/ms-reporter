@@ -6,37 +6,124 @@ const { of, Observable, defer } = require("rxjs");
 
 const { CustomError } = require("@nebulae/backend-node-tools").error;
 
-const CollectionName = 'VehicleStats';
+const CollectionName = "VehicleStats";
 
 class VehicleStatsDA {
   static start$(mongoDbInstance) {
-    return Observable.create(observer => {
+    return Observable.create((observer) => {
       if (mongoDbInstance) {
         mongoDB = mongoDbInstance;
         observer.next(`${this.name} using given mongo instance`);
       } else {
         mongoDB = require("../../../tools/mongo-db/MongoDB").singleton();
-        observer.next(`${this.name} using singleton system-wide mongo instance`);
+        observer.next(
+          `${this.name} using singleton system-wide mongo instance`
+        );
       }
       observer.next(`${this.name} started`);
       observer.complete();
     });
   }
 
+  static insertNewAid$(_id, collectionName) {
+    const collection = mongoDB.db.collection(collectionName);
+
+    return defer(() =>
+      collection.updateOne(
+        { _id },
+        { $setOnInsert: { _id } },
+        {
+          upsert: true,
+        }
+      )
+    ).pipe(
+      map(({ result }) => {
+        console.log("Newid:::", result.nModified === 0);
+
+        return result.nModified === 0;
+      })
+    ); //  new _id or null or undefined, 0
+  }
+
+  static updateFleeStats$(_id, properties, collectionName) {
+    const collection = mongoDB.db.collection(collectionName);
+    const { hp, type, year, topSpeed } = properties;
+
+    // Calcular década
+    const decade = Math.floor(year / 10) * 10 + "s";
+
+    // Clasificación de velocidad
+    let speedClass;
+    if (topSpeed < 120) speedClass = "Lento";
+    else if (topSpeed <= 180) speedClass = "Normal";
+    else speedClass = "Rapido";
+
+    // Aggregation pipeline update (MongoDB 4.2+)
+    const update = [
+      {
+        $set: {
+          totalVehicles: { $add: [{ $ifNull: ["$totalVehicles", 0] }, 1] },
+          [`vehiclesByType.${type}`]: {
+            $add: [{ $ifNull: [`$vehiclesByType.${type}`, 0] }, 1],
+          },
+          [`vehiclesByDecade.d${decade}`]: {
+            $add: [{ $ifNull: [`$vehiclesByDecade.d${decade}`, 0] }, 1],
+          },
+          [`vehiclesBySpeedClass.${speedClass}`]: {
+            $add: [{ $ifNull: [`$vehiclesBySpeedClass.${speedClass}`, 0] }, 1],
+          },
+          "hpStats.sum": { $add: [{ $ifNull: ["$hpStats.sum", 0] }, hp] },
+          "hpStats.count": { $add: [{ $ifNull: ["$hpStats.count", 0] }, 1] },
+          "hpStats.min": {
+            $cond: [
+              { $lt: [hp, { $ifNull: ["$hpStats.min", hp] }] },
+              hp,
+              { $ifNull: ["$hpStats.min", hp] },
+            ],
+          },
+          "hpStats.max": {
+            $cond: [
+              { $gt: [hp, { $ifNull: ["$hpStats.max", hp] }] },
+              hp,
+              { $ifNull: ["$hpStats.max", hp] },
+            ],
+          },
+          "hpStats.avg": {
+            $divide: [
+              { $add: [{ $ifNull: ["$hpStats.sum", 0] }, hp] },
+              { $add: [{ $ifNull: ["$hpStats.count", 0] }, 1] },
+            ],
+          },
+          lastUpdated: new Date().toISOString(),
+        },
+      },
+    ];
+    return defer(() =>
+      collection.findOneAndUpdate({ _id }, update, {
+        upsert: true,
+        returnDocument: "after",
+      })
+    ).pipe(
+      map((res) => {
+        console.log("new doc:::", res.value);
+        return res.value;
+      })
+    );
+  }
+
   /**
    * Gets an user by its username
    */
-  static getVehicleStats$(id, organizationId) {
-    const collection = mongoDB.db.collection(CollectionName);
+  static getFleetStatistics$(id, collectionName) {
+    const collection = mongoDB.db.collection(collectionName);
 
     const query = {
-      _id: id, organizationId
+      _id: id,
     };
     return defer(() => collection.findOne(query)).pipe(
       map((res) => {
-        return res !== null
-          ? { ...res, id: res._id }
-          : {}
+        const { _id, ...resp } = res;
+        return res !== null ? { ...resp, id: _id } : {};
       })
     );
   }
@@ -59,7 +146,7 @@ class VehicleStatsDA {
     const collection = mongoDB.db.collection(CollectionName);
     const { page = 0, count = 10 } = pagination;
 
-    const query = this.generateListingQuery(filter);    
+    const query = this.generateListingQuery(filter);
     const projection = { name: 1, active: 1 };
 
     let cursor = collection
@@ -75,41 +162,46 @@ class VehicleStatsDA {
     }
     cursor = cursor.sort(sort);
 
-
-    return mongoDB.extractAllFromMongoCursor$(cursor).pipe(
-      map(res => ({ ...res, id: res._id }))
-    );
+    return mongoDB
+      .extractAllFromMongoCursor$(cursor)
+      .pipe(map((res) => ({ ...res, id: res._id })));
   }
 
   static getVehicleStatsSize$(filter = {}) {
     const collection = mongoDB.db.collection(CollectionName);
-    const query = this.generateListingQuery(filter);    
+    const query = this.generateListingQuery(filter);
     return defer(() => collection.countDocuments(query));
   }
 
   /**
-  * creates a new VehicleStats 
-  * @param {*} id VehicleStats ID
-  * @param {*} VehicleStats properties
-  */
+   * creates a new VehicleStats
+   * @param {*} id VehicleStats ID
+   * @param {*} VehicleStats properties
+   */
   static createVehicleStats$(_id, properties, createdBy) {
-
-    const metadata = { createdBy, createdAt: Date.now(), updatedBy: createdBy, updatedAt: Date.now() };
+    const metadata = {
+      createdBy,
+      createdAt: Date.now(),
+      updatedBy: createdBy,
+      updatedAt: Date.now(),
+    };
     const collection = mongoDB.db.collection(CollectionName);
-    return defer(() => collection.insertOne({
-      _id,
-      ...properties,
-      metadata,
-    })).pipe(
+    return defer(() =>
+      collection.insertOne({
+        _id,
+        ...properties,
+        metadata,
+      })
+    ).pipe(
       map(({ insertedId }) => ({ id: insertedId, ...properties, metadata }))
     );
   }
 
   /**
-  * modifies the VehicleStats properties
-  * @param {String} id  VehicleStats ID
-  * @param {*} VehicleStats properties to update
-  */
+   * modifies the VehicleStats properties
+   * @param {String} id  VehicleStats ID
+   * @param {*} VehicleStats properties to update
+   */
   static updateVehicleStats$(_id, properties, updatedBy) {
     const collection = mongoDB.db.collection(CollectionName);
     return defer(() =>
@@ -118,23 +210,28 @@ class VehicleStatsDA {
         {
           $set: {
             ...properties,
-            "metadata.updatedBy": updatedBy, "metadata.updatedAt": Date.now()
-          }
+            "metadata.updatedBy": updatedBy,
+            "metadata.updatedAt": Date.now(),
+          },
         },
         {
           returnOriginal: false,
         }
       )
     ).pipe(
-      map(result => result && result.value ? { ...result.value, id: result.value._id } : undefined)
+      map((result) =>
+        result && result.value
+          ? { ...result.value, id: result.value._id }
+          : undefined
+      )
     );
   }
 
   /**
-  * modifies the VehicleStats properties
-  * @param {String} id  VehicleStats ID
-  * @param {*} VehicleStats properties to update
-  */
+   * modifies the VehicleStats properties
+   * @param {String} id  VehicleStats ID
+   * @param {*} VehicleStats properties to update
+   */
   static updateVehicleStatsFromRecovery$(_id, properties, av) {
     const collection = mongoDB.db.collection(CollectionName);
     return defer(() =>
@@ -145,55 +242,49 @@ class VehicleStatsDA {
         { $set: { ...properties } },
         {
           returnOriginal: false,
-          upsert: true
+          upsert: true,
         }
       )
     ).pipe(
-      map(result => result && result.value ? { ...result.value, id: result.value._id } : undefined)
+      map((result) =>
+        result && result.value
+          ? { ...result.value, id: result.value._id }
+          : undefined
+      )
     );
   }
 
   /**
-  * modifies the VehicleStats properties
-  * @param {String} id  VehicleStats ID
-  * @param {*} VehicleStats properties to update
-  */
+   * modifies the VehicleStats properties
+   * @param {String} id  VehicleStats ID
+   * @param {*} VehicleStats properties to update
+   */
   static replaceVehicleStats$(_id, properties) {
     const collection = mongoDB.db.collection(CollectionName);
-    return defer(() =>
-      collection.replaceOne(
-        { _id },
-        properties,
-      )
-    ).pipe(
+    return defer(() => collection.replaceOne({ _id }, properties)).pipe(
       mapTo({ id: _id, ...properties })
     );
   }
 
   /**
-    * deletes an VehicleStats 
-    * @param {*} _id  VehicleStats ID
-  */
+   * deletes an VehicleStats
+   * @param {*} _id  VehicleStats ID
+   */
   static deleteVehicleStats$(_id) {
     const collection = mongoDB.db.collection(CollectionName);
-    return defer(() =>
-      collection.deleteOne({ _id })
-    );
+    return defer(() => collection.deleteOne({ _id }));
   }
 
   /**
-    * deletes multiple VehicleStats at once
-    * @param {*} _ids  VehicleStats IDs array
-  */
+   * deletes multiple VehicleStats at once
+   * @param {*} _ids  VehicleStats IDs array
+   */
   static deleteVehicleStatss$(_ids) {
     const collection = mongoDB.db.collection(CollectionName);
-    return defer(() =>
-      collection.deleteMany({ _id: { $in: _ids } })
-    ).pipe(
+    return defer(() => collection.deleteMany({ _id: { $in: _ids } })).pipe(
       map(({ deletedCount }) => deletedCount > 0)
     );
   }
-
 }
 /**
  * @returns {VehicleStatsDA}
