@@ -1,8 +1,8 @@
 "use strict";
 
 let mongoDB = undefined;
-const { map, mapTo } = require("rxjs/operators");
-const { of, Observable, defer } = require("rxjs");
+const { map, mapTo, mergeMap } = require("rxjs/operators");
+const { from, Observable, defer } = require("rxjs");
 
 const { CustomError } = require("@nebulae/backend-node-tools").error;
 
@@ -25,24 +25,26 @@ class VehicleStatsDA {
     });
   }
 
-  static insertNewAid$(_id, collectionName) {
+  static getProcessedAids$(_ids, collectionName) {
     const collection = mongoDB.db.collection(collectionName);
 
     return defer(() =>
-      collection.updateOne(
-        { _id },
-        { $setOnInsert: { _id } },
-        {
-          upsert: true,
-        }
+      collection.bulkWrite(
+        _ids.map((_id) => ({
+          updateOne: {
+            filter: { _id },
+            update: { $setOnInsert: { _id } },
+            upsert: true,
+          },
+        }))
       )
     ).pipe(
-      map(({ result }) => {
-        console.log("Newid:::", result.nModified === 0);
-
-        return result.nModified === 0;
-      })
-    ); //  new _id or null or undefined, 0
+      mergeMap((result) => {
+        const insertedIds = Object.values(result.upsertedIds || {});
+        return from([insertedIds]);
+      }),
+      map((newIds) => newIds)
+    );
   }
 
   static updateFleeStats$(_id, properties, collectionName) {
@@ -54,11 +56,11 @@ class VehicleStatsDA {
 
     // Clasificación de velocidad
     let speedClass;
-    if (topSpeed < 120) speedClass = "Lento";
-    else if (topSpeed <= 180) speedClass = "Normal";
+    if (topSpeed < 140) speedClass = "Lento";
+    else if (topSpeed <= 240) speedClass = "Normal";
     else speedClass = "Rapido";
 
-    // Aggregation pipeline update (MongoDB 4.2+)
+    // Aggregation pipeline update
     const update = [
       {
         $set: {
@@ -104,9 +106,16 @@ class VehicleStatsDA {
         returnDocument: "after",
       })
     ).pipe(
-      map((res) => {
-        console.log("new doc:::", res.value);
-        return res.value;
+      map(({ value }) => {
+        if (value) {
+          const { _id, ...data } = value;
+          console.log("new doc:::", data);
+          return { ...data, id: _id };
+        }
+        return {
+          id: "",
+          totalVehicles: 0,
+        };
       })
     );
   }
@@ -122,8 +131,11 @@ class VehicleStatsDA {
     };
     return defer(() => collection.findOne(query)).pipe(
       map((res) => {
-        const { _id, ...resp } = res;
-        return res !== null ? { ...resp, id: _id } : {};
+        if (res) {
+          const { _id, ...resp } = res;
+          return { ...resp, id: _id };
+        }
+        return {};
       })
     );
   }

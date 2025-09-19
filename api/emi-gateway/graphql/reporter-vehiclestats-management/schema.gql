@@ -129,5 +129,5 @@ type Mutation {
 
 type Subscription {
   "This events is triggered when a vehicleStats updated or deleted"
-  ReporterVehicleStatsModified(id: ID!): GetFleetStatistics
+  ReporterVehicleStatsModified(id: String!): GetFleetStatistics
 }

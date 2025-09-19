@@ -1,7 +1,16 @@
 "use strict";
 
-const { iif, of, forkJoin } = require("rxjs");
-const { tap, map, mergeMap } = require("rxjs/operators");
+const { iif, of, Subject, Observable, from } = require("rxjs");
+const {
+  tap,
+  map,
+  bufferTime,
+  filter,
+  mergeMap,
+  last,
+  toArray,
+  concatMap,
+} = require("rxjs/operators");
 const { ConsoleLogger } = require("@nebulae/backend-node-tools").log;
 const { brokerFactory } = require("@nebulae/backend-node-tools").broker;
 const broker = brokerFactory();
@@ -16,7 +25,7 @@ let instance;
 
 class VehicleStatsES {
   constructor() {
-    //this.vehiclesSavedByAid = {};
+    this.events$ = new Subject();
   }
 
   /**
@@ -61,28 +70,59 @@ class VehicleStatsES {
 
     const aggregateData = aggregateDataMapper[etv](data);
 
-    // if (this.vehiclesSavedByAid[aid]) {
-    //   ConsoleLogger.i(`Vehicle already saved: aid=${aid}`);
-    //   return of({});
-    // }
-    // this.vehiclesSavedByAid[aid] = true;
-    return VehicleStatsDA.insertNewAid$(aid, "processed_vehicles").pipe(
-      mergeMap((update) =>
-        update
-          ? VehicleStatsDA.updateFleeStats$(
+    return new Observable((subscriber) => {
+      this.events$.next(aggregateData), mergeMap(() => of(null));
+    });
+  }
+
+  processBatch$() {
+    return this.events$.pipe(
+      // Acumula eventos durante 1000ms
+      bufferTime(1000),
+      // Solo continúa si el lote tiene eventos
+      filter((buffer) => buffer.length > 0),
+      mergeMap((batches) => {
+        const agIds = batches.map((i) => i.id);
+        return VehicleStatsDA.getProcessedAids$(
+          agIds,
+          "processed_vehicles"
+        ).pipe(
+          map((processedAids) =>
+            processedAids
+              .map((aid) => batches.find((item) => item.id === aid))
+              .filter(Boolean)
+          )
+        );
+      }),
+      tap((data) => {
+        console.log(data);
+      }),
+      filter((batch) => batch.length > 0),
+      // Procesa el lote de nuevos vehículos
+      mergeMap((newVehicles) => {
+        ConsoleLogger.i(
+          `Processing batch of ${newVehicles.length} new vehicles`
+        );
+        // Realiza la actualización atómica y luego inserta los AIDs
+        return from(newVehicles).pipe(
+          concatMap((vehicle) =>
+            VehicleStatsDA.updateFleeStats$(
               "jhones",
-              aggregateData,
+              vehicle,
               "fleet_statistics"
             )
-          : of(0)
+          ),
+          last()
+        );
+      }),
+      mergeMap((newStats) =>
+        // Envía las estadísticas actualizadas por WebSockets
+        broker.send$(
+          MATERIALIZED_VIEW_TOPIC,
+          `ReporterVehicleStatsModified`,
+          newStats
+        )
       )
-      // tap((data) => {
-      //   broker.send$(
-      //     MATERIALIZED_VIEW_TOPIC,
-      //     `ReporterVehicleStatsModified`,
-      //     data
-      //   );
-      // })
     );
   }
 
@@ -123,6 +163,13 @@ module.exports = () => {
   if (!instance) {
     instance = new VehicleStatsES();
     ConsoleLogger.i(`${instance.constructor.name} Singleton created`);
+
+    // Inicia el procesamiento de lotes al crear la instancia
+    instance.processBatch$().subscribe(
+      () => {},
+      (error) => ConsoleLogger.e(`Batch processing error: ${error.message}`),
+      () => ConsoleLogger.i(`Batch processing complete`)
+    );
   }
   return instance;
 };

@@ -139,7 +139,7 @@ export const ReporterUpdateVehicleStats = (variables) => ({
 
 export const onReporterVehicleStatsModified = (variables) => [
   gql`
-    subscription onReporterVehicleStatsModified($id: ID!) {
+    subscription onReporterVehicleStatsModified($id: String!) {
       ReporterVehicleStatsModified(id: $id) {
         id
         totalVehicles
